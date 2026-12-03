@@ -6,7 +6,9 @@ AERY GT8607（USB ID `2179:0072`）的非官方 macOS 使用者空間驅動。�
 
 ## 編譯與手動啟動
 
-需要 macOS 和 Xcode Command Line Tools。在任意工作目錄 clone 專案，再從儲存庫根目錄執行：
+所有編譯和執行步驟都可在一般終端機完成。從原始碼編譯需要 Apple 的命令列開發工具，因為 `clang` 需要 macOS SDK。完整的 Xcode App 不需要安裝。若工具尚未安裝，在終端機執行 `xcode-select --install`。 [Apple 安裝說明](https://developer.apple.com/documentation/xcode/installing-the-command-line-tools)
+
+在任意工作目錄 clone 專案，再從儲存庫根目錄執行：
 
 ```sh
 git clone https://github.com/wevol/gt8607.git
