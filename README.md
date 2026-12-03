@@ -4,7 +4,9 @@
 
 ## 插入時自動啟動
 
-登入後，LaunchAgent `local.gt8607.usb` 會監看繪圖板。插入時以筆壓模式載入 `my-shortcuts.txt`，拔出時停止驅動。日誌位於 `~/project/gt8607/usb-driver.log`。
+登入後，LaunchAgent `local.gt8607.usb` 會啟動 `gt8607-usb-watch`。監控程式接收 macOS USB 插拔通知，插入時啟動正式驅動 `gt8607`，以筆壓模式載入 `my-shortcuts.txt`，拔出時停止驅動。
+
+本機日誌已確認拔除後停止、再插入後回到 `Pen mode`。這項檢查確認了啟停，尚未量測插入到第一筆可畫的時間。日誌位於 `~/project/gt8607/usb-driver.log`。
 
 如果又只能點、無法畫線，先查日誌：
 
@@ -16,14 +18,16 @@ tail -20 ~/project/gt8607/usb-driver.log
 - `Grant Accessibility permission` 表示背景驅動的事件輸出被 macOS 擋住。到「系統設定 → 隱私權與安全性 → 輔助使用」，允許目前的 `~/project/gt8607/gt8607`。如果剛換過執行檔而舊項目仍在清單裡，移除舊項目後重新加入。USB 監控會在 30 秒內重試。
 - `Input Monitoring is denied` 表示還需要在「輸入監控」允許讀取輸入。背景執行時檢查驅動本身，手動執行時也要確認使用的終端機 App 已獲授權。
 
-需要手動測試時，先確認背景驅動沒有占用繪圖板，再執行：
+## 測試新版與裝置獨占
+
+`gt8607-test` 是手動測試版。已有測試執行檔和 `my-shortcuts.txt` 時，執行：
 
 ```sh
 cd ~/project/gt8607
-./gt8607 --pen --shortcut-script my-shortcuts.txt
+./test-driver.sh
 ```
 
-按 `Ctrl+C` 停止手動執行。只測筆壓和畫線時，可以用 `./gt8607 --pen`。
+腳本會暫停本專案的 USB 監控，啟動測試版，並在測試結束或按 `Ctrl+C` 後恢復監控。若直接啟動第二份驅動並收到 `IOHIDManagerOpen: 0xe00002c5`，表示繪圖板已被另一個程序獨占。若未設定背景監控，只測畫線和筆壓可執行 `./gt8607 --pen`。
 
 ## 上排 13 格快捷鍵
 
@@ -50,7 +54,7 @@ cd ~/project/gt8607
 
 未在前景 App 區段指定的格會沿用預設，`[default]` 可切回預設區段。可用 `./gt8607 --front-app` 查識別碼，執行後在五秒內切到目標 App。
 
-Photopea 的程式模擬開檔快捷鍵先前未成功。若要測直接點擊 Photopea 的 **File → Open**，執行 `./gt8607 --test-photopea-menu`，再於五秒內切到 Chrome 的 Photopea。只有在看到開檔視窗後，才把 `photopea-open` 當成已驗證的綁定。
+Photopea 的程式模擬開檔快捷鍵先前未成功。若要測直接點擊 Photopea 的 **File → Open**，執行新版的 `./gt8607-test --test-photopea-menu`，再於五秒內切到 Chrome 的 Photopea。只有在看到開檔視窗後，才把 `photopea-open` 當成已驗證的綁定。
 
 ### 13 個圖示功能待測
 
@@ -98,4 +102,41 @@ clang -Wall -Wextra -Werror gt8607.c front-app.m \
 ./gt8607 --calibrate-hotkeys > positions.txt
 cat shortcuts.example.txt positions.txt > my-shortcuts.txt
 ./gt8607 --pen --shortcut-script my-shortcuts.txt
+```
+
+### 執行 macOS App 的選單項目
+
+在 App 專屬區段用 `menu:` 綁定原生選單，路徑以 `>` 分隔。例如英文介面：
+
+```text
+[com.apple.Preview]
+6: open --> menu: File > Open…
+
+[org.krita]
+6: open --> command + O
+7: undo --> command + Z
+```
+
+請照該 App 當前介面逐字填入選單名稱（包括省略號）。可指定二到四層。
+驅動只在所選 App 仍在前景時執行找到的項目。找不到、項目停用或 App 未公開
+輔助使用動作時，會在日誌說明。瀏覽器網頁裡自行繪製的選單需用該網頁支援的
+快捷鍵或專用動作，例如 Photopea 的 `photopea-open`。
+
+## 驗證
+
+執行 `./tests/run.sh`。測試使用固定種子的生成資料，涵蓋全部 0–2047 筆壓值、
+截短封包、落筆／拖曳／抬筆、拔除時釋放筆尖、13 格校正與無效座標、
+依 App 選擇設定、焦點變更時取消快捷鍵、選單路徑與 Photopea 網址辨識，
+以及背景閒置、USB ID 比對、測試版結束後恢復監控和 USB 通知監控的狀態轉換。測試攔截送出的事件，不會操作目前的視窗。
+
+實機紀錄已確認本機的 USB 自動啟停，以及 Kleki 的連續線條與筆壓。各 App 是否接受選單與快捷鍵事件仍需個別驗證。最新精簡後的原始碼已通過測試，背景監控仍使用既有執行檔。
+
+### 編譯 USB 監控
+
+登入監控使用 IOKit 插拔通知，插入後不必等待每秒的 USB 掃描，拔除時會通知
+繪圖驅動結束。監控程式本身使用另一個執行檔，因此可單獨更新。重新編譯監控：
+
+```sh
+clang -O2 -Wall -Wextra -Werror gt8607.c front-app.m \
+  -framework AppKit -framework ApplicationServices -framework IOKit -o gt8607-usb-watch
 ```

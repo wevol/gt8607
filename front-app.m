@@ -1,10 +1,13 @@
 #import <AppKit/AppKit.h>
-#include <stdbool.h>
-#include <stddef.h>
+#include "profiles.h"
 
-bool front_app_id(char *buffer, size_t size) {
+pid_t front_app(char *buffer, size_t size) {
     @autoreleasepool {
-        NSString *bundleID = NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier;
-        return bundleID && [bundleID getCString:buffer maxLength:size encoding:NSUTF8StringEncoding];
+        NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;
+        if (!app || app.terminated) return 0;
+        if (buffer && ![app.bundleIdentifier getCString:buffer maxLength:size encoding:NSUTF8StringEncoding]) {
+            buffer[0] = 0;
+        }
+        return app.processIdentifier;
     }
 }

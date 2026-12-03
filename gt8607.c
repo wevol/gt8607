@@ -10,6 +10,8 @@
 #include "report.h"
 #include "photopea.h"
 #include "profiles.h"
+#include "app-menu.h"
+#include "usb-watch.h"
 
 static volatile sig_atomic_t interrupted;
 static bool drawing, held, matched, seen_absolute;
@@ -114,22 +116,6 @@ static void release_pen(void) {
     held = false;
 }
 
-typedef enum { KEY_NONE, KEY_SUPPRESS, KEY_OPEN } HotkeyAction;
-
-static HotkeyAction hotkey_action(Sample sample) {
-    if (hotkey_held) {
-        hotkey_held = sample.down;
-        return KEY_SUPPRESS;
-    }
-    // The two measured Open taps are inside this small area at the top edge.
-    if (!held && sample.down && sample.x >= 13650 && sample.x <= 14300 &&
-        sample.y <= 1050) {
-        hotkey_held = true;
-        return KEY_OPEN;
-    }
-    return KEY_NONE;
-}
-
 static CGEventRef make_open_event(CGKeyCode key, bool down, CGEventFlags flags) {
     // Creating a translated keyboard event can enter HIToolbox from this HID callback.
     CGEventRef event = CGEventCreate(NULL);
@@ -140,7 +126,18 @@ static CGEventRef make_open_event(CGKeyCode key, bool down, CGEventFlags flags) 
     return event;
 }
 
-static bool post_open(void) {
+static bool post_keys(pid_t target, CGEventRef events[], size_t count) {
+    bool ready = target > 0;
+    for (size_t i = 0; i < count; ++i) ready = ready && events[i];
+    ready = ready && front_app(NULL, 0) == target;
+    for (size_t i = 0; i < count; ++i) {
+        if (ready) CGEventPostToPid(target, events[i]);
+        if (events[i]) CFRelease(events[i]);
+    }
+    return ready;
+}
+
+static bool post_open(pid_t target) {
     CGKeyCode modifier = open_with_option ? kVK_Option : kVK_Command;
     CGEventFlags flags = open_with_option ? kCGEventFlagMaskAlternate : kCGEventFlagMaskCommand;
     CGEventRef events[] = {
@@ -149,27 +146,15 @@ static bool post_open(void) {
         make_open_event(kVK_ANSI_O, false, flags),
         make_open_event(modifier, false, 0),
     };
-    const size_t count = sizeof events / sizeof events[0];
-    bool ready = true;
-    for (size_t i = 0; i < count; ++i) {
-        if (!events[i]) ready = false;
-    }
-    for (size_t i = 0; i < count; ++i) {
-        if (ready) CGEventPost(kCGSessionEventTap, events[i]);
-        if (events[i]) CFRelease(events[i]);
-    }
-    return ready;
+    return post_keys(target, events, sizeof events / sizeof events[0]);
 }
 
-static void post_shortcut(const Shortcut *slot) {
-    CGEventRef down = make_open_event(slot->key, true, slot->flags);
-    CGEventRef up = make_open_event(slot->key, false, slot->flags);
-    if (down && up) {
-        CGEventPost(kCGSessionEventTap, down);
-        CGEventPost(kCGSessionEventTap, up);
-    }
-    if (down) CFRelease(down);
-    if (up) CFRelease(up);
+static bool post_shortcut(const Shortcut *slot, pid_t target) {
+    CGEventRef events[] = {
+        make_open_event(slot->key, true, slot->flags),
+        make_open_event(slot->key, false, slot->flags),
+    };
+    return post_keys(target, events, sizeof events / sizeof events[0]);
 }
 
 static bool process_shortcut(Sample sample) {
@@ -181,14 +166,19 @@ static bool process_shortcut(Sample sample) {
     int index = shortcut_slot(&profiles.defaults, sample.x, sample.y);
     if (index < 0) return false;
     char bundle_id[BUNDLE_ID_SIZE] = "";
-    if (profiles.count && !front_app_id(bundle_id, sizeof bundle_id)) bundle_id[0] = 0;
+    pid_t target = front_app(bundle_id, sizeof bundle_id);
     const Shortcut *slot = profile_select(&profiles, bundle_id, index);
     if (!slot->enabled) return false;
     hotkey_held = true;
-    if (slot->menu) fprintf(stderr, "[Icon %d] %s\n", index + 1, photopea_open_menu());
-    else {
-        post_shortcut(slot);
-        fprintf(stderr, "[Icon %d] sent keyboard shortcut (%s)\n", index + 1,
+    if (slot->menu_count) {
+        fprintf(stderr, "[Icon %d] %s (%s)\n", index + 1,
+                app_menu_perform(slot, target), *bundle_id ? bundle_id : "default");
+    } else if (slot->menu) {
+        fprintf(stderr, "[Icon %d] %s\n", index + 1, photopea_open_menu(target));
+    } else {
+        bool sent = post_shortcut(slot, target);
+        fprintf(stderr, "[Icon %d] %s (%s)\n", index + 1,
+                sent ? "sent keyboard shortcut" : "shortcut skipped (target unavailable)",
                 *bundle_id ? bundle_id : "default");
     }
     return true;
@@ -197,19 +187,26 @@ static bool process_shortcut(Sample sample) {
 static void process_sample(Sample s) {
     if (!s.absolute) return;
     if (use_config && process_shortcut(s)) return;
-    if (hotkeys) {
-        HotkeyAction action = hotkey_action(s);
-        if (action == KEY_OPEN && open_with_menu) {
-            fprintf(stderr, "[Open] %s\n", photopea_open_menu());
-        } else if (action == KEY_OPEN) {
-            bool posted = post_open();
+    if (hotkeys && hotkey_held) {
+        hotkey_held = s.down;
+        return;
+    }
+    if (hotkeys && !held && s.down) {
+        bool open = s.x >= 13650 && s.x <= 14300 && s.y <= 1050;
+        if (open && open_with_menu) {
+            fprintf(stderr, "[Open] %s\n", photopea_open_menu(front_app(NULL, 0)));
+        } else if (open) {
+            bool posted = post_open(front_app(NULL, 0));
             fprintf(stderr, "[Open] x=%d y=%d %s\n", s.x, s.y,
                     posted ? (open_with_option ? "sent Option-O" : "sent Command-O") :
                              "could not create keyboard event");
-        } else if (action == KEY_NONE && !held && s.down && s.y <= 2500) {
+        } else if (s.y <= 2500) {
             fprintf(stderr, "[Top edge] x=%d y=%d outside Open area\n", s.x, s.y);
         }
-        if (action != KEY_NONE) return;
+        if (open) {
+            hotkey_held = true;
+            return;
+        }
     }
     tablet_x = s.x;
     tablet_y = s.y;
@@ -243,12 +240,10 @@ static void report(void *context, IOReturn result, void *sender,
     ++reports;
     Sample s = {0};
     bool parsed = parse(id, bytes, (size_t)size, &s);
-    if (calibrating) {
-        if (parsed && s.absolute) calibrate(s);
-        return;
-    }
-    if (drawing) {
-        if (parsed && s.absolute) {
+    if (calibrating || drawing) {
+        if (!parsed || !s.absolute) return;
+        if (calibrating) calibrate(s);
+        else {
             seen_absolute = true;
             process_sample(s);
         }
@@ -276,43 +271,62 @@ static void removed(void *context, IOReturn result, void *sender, IOHIDDeviceRef
     if (drawing) interrupted = 1;
 }
 
+static const char *hid_open_hint(IOReturn result) {
+    return result == kIOReturnExclusiveAccess ?
+        "The tablet is already open exclusively. Stop the other driver, or run ./test-driver.sh." :
+        NULL;
+}
+
+static bool driver_start_timed_out(double elapsed, int seconds, bool received,
+                                   bool background, bool device_matched) {
+    return elapsed >= seconds && !received && (!background || !device_matched);
+}
+
 int main(int argc, char **argv) {
-    if (argc == 2 && strcmp(argv[1], "--front-app") == 0) {
+    const char *command = argc > 1 ? argv[1] : "";
+    const char *arg = argc > 2 ? argv[2] : "";
+    const char *option = argc > 3 ? argv[3] : "";
+    bool single = argc == 2;
+    if (single && strcmp(command, "--usb-present") == 0) return !usb_present();
+    if (single && strcmp(command, "--supervise-usb") == 0) {
+        signal(SIGINT, interrupt);
+        signal(SIGTERM, interrupt);
+        signal(SIGHUP, interrupt);
+        return usb_supervise(&interrupted);
+    }
+    if (single && strcmp(command, "--front-app") == 0) {
         fprintf(stderr, "Switch to the app now. Reading its bundle ID in 5 seconds.\n");
         const struct timespec delay = {.tv_sec = 5};
         if (nanosleep(&delay, NULL) != 0) return 1;
         char id[BUNDLE_ID_SIZE];
-        if (!front_app_id(id, sizeof id)) return 1;
+        if (front_app(id, sizeof id) <= 0 || !*id) return 1;
         puts(id);
         return 0;
     }
-    int seconds = 15;
-    bool test_menu = argc == 2 && strcmp(argv[1], "--test-photopea-menu") == 0;
-    bool test_option = argc == 2 && strcmp(argv[1], "--test-open-option") == 0;
-    bool test_open = test_menu || test_option || (argc == 2 && strcmp(argv[1], "--test-open-command") == 0);
-    if (test_open) open_with_option = test_option;
-    else if (argc == 2 && strcmp(argv[1], "--calibrate-hotkeys") == 0) {
-        calibrating = true;
-        seconds = 180;
-    } else if (argc == 4 && strcmp(argv[1], "--pen") == 0 &&
-               strcmp(argv[2], "--shortcut-script") == 0) {
-        if (!load_shortcuts(argv[3])) return 2;
-        drawing = pen_events = use_config = true;
+
+    bool test_menu = single && strcmp(command, "--test-photopea-menu") == 0;
+    bool test_open = test_menu || (single && (strcmp(command, "--test-open-option") == 0 ||
+                                               strcmp(command, "--test-open-command") == 0));
+    open_with_option = test_open && strcmp(command, "--test-open-option") == 0;
+    calibrating = single && strcmp(command, "--calibrate-hotkeys") == 0;
+    int seconds = calibrating ? 180 : 15;
+    if (strcmp(command, "--pen") == 0) {
+        use_config = argc == 4 && strcmp(arg, "--shortcut-script") == 0;
+        open_with_menu = argc == 4 && strcmp(arg, "--hotkeys") == 0 &&
+            strcmp(option, "--photopea-menu") == 0;
+        open_with_option = argc == 4 && strcmp(arg, "--hotkeys") == 0 &&
+            strcmp(option, "--open-option") == 0;
+        hotkeys = (argc == 3 && strcmp(arg, "--hotkeys") == 0) ||
+            open_with_menu || open_with_option;
+        if (use_config && !load_shortcuts(option)) return 2;
+        drawing = pen_events = single || hotkeys || use_config;
+    } else if (argc == 3 && strcmp(command, "--capture-key") == 0 && *arg) {
+        capture_label = arg;
+    } else {
+        drawing = single && strcmp(command, "--draw") == 0;
     }
-    else if (argc == 2 && strcmp(argv[1], "--draw") == 0) drawing = true;
-    else if ((argc == 2 || (argc == 3 && strcmp(argv[2], "--hotkeys") == 0) ||
-              (argc == 4 && strcmp(argv[2], "--hotkeys") == 0 &&
-               (strcmp(argv[3], "--open-option") == 0 ||
-                strcmp(argv[3], "--photopea-menu") == 0))) &&
-             strcmp(argv[1], "--pen") == 0) {
-        drawing = pen_events = true;
-        hotkeys = argc >= 3;
-        open_with_option = argc == 4 && strcmp(argv[3], "--open-option") == 0;
-        open_with_menu = argc == 4 && strcmp(argv[3], "--photopea-menu") == 0;
-    }
-    else if (argc == 3 && strcmp(argv[1], "--capture-key") == 0 && argv[2][0]) {
-        capture_label = argv[2];
-    } else if (argc != 2 || strcmp(argv[1], "--diagnose") != 0) {
+    if (!(drawing || calibrating || test_open || capture_label ||
+          (single && strcmp(command, "--diagnose") == 0))) {
         fprintf(stderr, "Usage: %s --diagnose | --draw | --pen [--hotkeys [--open-option|--photopea-menu]] | --capture-key LABEL | --test-open-command | --test-open-option | --test-photopea-menu | --calibrate-hotkeys | --front-app | --pen --shortcut-script FILE\n", argv[0]);
         return 2;
     }
@@ -329,29 +343,26 @@ int main(int argc, char **argv) {
         struct timespec delay = {.tv_sec = 5};
         if (nanosleep(&delay, NULL) != 0) return 1;
         if (test_menu) {
-            const char *result = photopea_open_menu();
+            const char *result = photopea_open_menu(front_app(NULL, 0));
             fprintf(stderr, "[Open] %s\n", result);
             return strcmp(result, "clicked File > Open") != 0;
         }
-        if (!post_open()) return 1;
+        if (!post_open(front_app(NULL, 0))) return 1;
         fprintf(stderr, "Sent %s-O.\n", modifier);
         return 0;
     }
     if (IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeDenied) {
         fprintf(stderr, "Input Monitoring is denied. Check Privacy & Security.\n");
     }
-    int vendor = 0x2179, product = 0x0072;
-    CFNumberRef vendor_number = CFNumberCreate(NULL, kCFNumberIntType, &vendor);
-    CFNumberRef product_number = CFNumberCreate(NULL, kCFNumberIntType, &product);
-    const void *keys[] = {CFSTR(kIOHIDVendorIDKey), CFSTR(kIOHIDProductIDKey)};
-    const void *values[] = {vendor_number, product_number};
-    CFDictionaryRef matching = CFDictionaryCreate(NULL, keys, values, 2,
-        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFDictionaryRef matching = usb_properties(CFSTR(kIOHIDVendorIDKey), CFSTR(kIOHIDProductIDKey));
     IOHIDManagerRef manager = IOHIDManagerCreate(NULL, kIOHIDOptionsTypeNone);
+    if (!matching || !manager) {
+        if (matching) CFRelease(matching);
+        if (manager) CFRelease(manager);
+        return 1;
+    }
     IOHIDManagerSetDeviceMatching(manager, matching);
     CFRelease(matching);
-    CFRelease(vendor_number);
-    CFRelease(product_number);
     IOHIDManagerRegisterDeviceMatchingCallback(manager, attached, NULL);
     IOHIDManagerRegisterDeviceRemovalCallback(manager, removed, NULL);
     IOHIDManagerRegisterInputReportCallback(manager, report, NULL);
@@ -359,6 +370,8 @@ int main(int argc, char **argv) {
     IOReturn result = IOHIDManagerOpen(manager, drawing ? kIOHIDOptionsTypeSeizeDevice : kIOHIDOptionsTypeNone);
     if (result != kIOReturnSuccess) {
         fprintf(stderr, "IOHIDManagerOpen: 0x%08x\n", (unsigned)result);
+        const char *hint = hid_open_hint(result);
+        if (hint) fprintf(stderr, "%s\n", hint);
         CFRelease(manager);
         return 1;
     }
@@ -379,8 +392,8 @@ int main(int argc, char **argv) {
         double elapsed = CFAbsoluteTimeGetCurrent() - start;
         if (!drawing && elapsed >= seconds) break;
         if (calibrating && calibrated == SHORTCUT_COUNT) break;
-        if (drawing && elapsed >= seconds && !seen_absolute &&
-            (!getenv("GT8607_BACKGROUND") || !matched)) {
+        if (drawing && driver_start_timed_out(elapsed, seconds, seen_absolute,
+                                              getenv("GT8607_BACKGROUND") != NULL, matched)) {
             fprintf(stderr, "No valid absolute report within 15 seconds. Run --diagnose.\n");
             break;
         }

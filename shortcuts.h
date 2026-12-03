@@ -3,18 +3,21 @@
 #include <ApplicationServices/ApplicationServices.h>
 #include <Carbon/Carbon.h>
 #include <ctype.h>
+#include <errno.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-enum { SHORTCUT_COUNT = 13 };
+enum { SHORTCUT_COUNT = 13, MENU_DEPTH_MAX = 4, MENU_TITLE_SIZE = 96 };
 
 typedef struct {
     bool enabled, positioned, menu, configured;
     int x, y;
     CGKeyCode key;
     CGEventFlags flags;
+    int menu_count;
+    char menu_path[MENU_DEPTH_MAX][MENU_TITLE_SIZE];
 } Shortcut;
 
 typedef struct {
@@ -66,6 +69,36 @@ static CGEventFlags shortcut_modifier(const char *text) {
     return 0;
 }
 
+static bool shortcut_coordinate(char **text, int *coordinate) {
+    char *end = NULL;
+    errno = 0;
+    long value = strtol(*text, &end, 10);
+    if (end == *text || errno == ERANGE || value < 0 || value > 32767) return false;
+    *text = shortcut_trim(end);
+    *coordinate = (int)value;
+    return true;
+}
+
+static bool shortcut_menu(Shortcut *slot, char *text) {
+    char titles[MENU_DEPTH_MAX][MENU_TITLE_SIZE] = {0};
+    int count = 0;
+    for (;;) {
+        char *separator = strchr(text, '>');
+        if (separator) *separator = 0;
+        char *title = shortcut_trim(text);
+        if (count == MENU_DEPTH_MAX || !*title || strlen(title) >= MENU_TITLE_SIZE) return false;
+        strcpy(titles[count++], title);
+        if (!separator) break;
+        text = separator + 1;
+    }
+    if (count < 2) return false;
+    memcpy(slot->menu_path, titles, sizeof titles);
+    slot->menu_count = count;
+    slot->configured = slot->enabled = true;
+    slot->menu = false;
+    return true;
+}
+
 static inline bool shortcut_line(ShortcutConfig *config, const char *line) {
     char buffer[512];
     if (strlen(line) >= sizeof buffer) return false;
@@ -82,9 +115,10 @@ static inline bool shortcut_line(ShortcutConfig *config, const char *line) {
     Shortcut *slot = &config->slots[number - 1];
     text = shortcut_trim(end + 1);
     if (position) {
-        int x, y, consumed = 0;
-        if (sscanf(text, "%d , %d %n", &x, &y, &consumed) != 2 || text[consumed] ||
-            x < 0 || x > 32767 || y < 0 || y > 32767) return false;
+        int x, y;
+        if (!shortcut_coordinate(&text, &x) || *text != ',') return false;
+        ++text;
+        if (!shortcut_coordinate(&text, &y) || *text) return false;
         slot->positioned = true;
         slot->x = x;
         slot->y = y;
@@ -93,8 +127,10 @@ static inline bool shortcut_line(ShortcutConfig *config, const char *line) {
     char *arrow = strstr(text, "-->");
     if (!arrow) return false;
     text = shortcut_trim(arrow + 3);
+    if (strncasecmp(text, "menu:", 5) == 0) return shortcut_menu(slot, text + 5);
     if (strcasecmp(text, "disabled") == 0 || strcasecmp(text, "photopea-open") == 0) {
         slot->configured = true;
+        slot->menu_count = 0;
         slot->menu = strcasecmp(text, "photopea-open") == 0;
         slot->enabled = slot->menu;
         return true;
@@ -111,6 +147,7 @@ static inline bool shortcut_line(ShortcutConfig *config, const char *line) {
     int key = shortcut_key(text);
     if (key < 0) return false;
     slot->configured = true;
+    slot->menu_count = 0;
     slot->key = (CGKeyCode)key;
     slot->flags = flags;
     slot->menu = false;

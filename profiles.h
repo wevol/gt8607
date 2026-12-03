@@ -2,6 +2,7 @@
 #define GT8607_PROFILES_H
 
 #include "shortcuts.h"
+#include <sys/types.h>
 
 enum { PROFILE_MAX = 32, BUNDLE_ID_SIZE = 256 };
 
@@ -16,7 +17,7 @@ typedef struct {
     int count;
 } ShortcutProfiles;
 
-bool front_app_id(char *buffer, size_t size);
+pid_t front_app(char *buffer, size_t size);
 
 static int profile_find(const ShortcutProfiles *profiles, const char *bundle_id) {
     if (!bundle_id || !*bundle_id) return -1;
@@ -26,7 +27,7 @@ static int profile_find(const ShortcutProfiles *profiles, const char *bundle_id)
     return -1;
 }
 
-static bool profile_line(ShortcutProfiles *profiles, int *section, const char *line) {
+static inline bool profile_line(ShortcutProfiles *profiles, int *section, const char *line) {
     char buffer[512];
     if (strlen(line) >= sizeof buffer) return false;
     strcpy(buffer, line);
@@ -63,7 +64,7 @@ static bool profile_line(ShortcutProfiles *profiles, int *section, const char *l
     return true;
 }
 
-static const Shortcut *profile_select(const ShortcutProfiles *profiles,
+static inline const Shortcut *profile_select(const ShortcutProfiles *profiles,
                                       const char *bundle_id, int icon) {
     int index = profile_find(profiles, bundle_id);
     if (index >= 0 && profiles->apps[index].shortcuts.slots[icon].configured) {
