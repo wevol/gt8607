@@ -1,37 +1,38 @@
 # AERY GT8607 macOS 驅動
 
-適用於 USB ID 為 `2179:0072` 的 AERY GT8607。Apple Silicon Mac 上已實測可在 Kleki 畫連續線條並感應筆壓。現行安裝、校正檔和使用中的設定都在 `~/project/gt8607`。以下指令請從該目錄執行。
+AERY GT8607（USB ID `2179:0072`）的非官方 macOS 使用者空間驅動。功能包含筆尖畫線、筆壓、上排 13 格快捷鍵，以及依前景 App 切換設定。
 
-## 插入時自動啟動
+已在 Apple Silicon、macOS 26.4 上實測 Kleki 連續畫線與筆壓、USB 插拔後自動啟停。其他型號、macOS 版本和 App 的相容性仍待驗證。
 
-登入後，LaunchAgent `local.gt8607.usb` 會啟動 `gt8607-usb-watch`。監控程式接收 macOS USB 插拔通知，插入時啟動正式驅動 `gt8607`，以筆壓模式載入 `my-shortcuts.txt`，拔出時停止驅動。
+## 編譯與手動啟動
 
-本機日誌已確認拔除後停止、再插入後回到 `Pen mode`。這項檢查確認了啟停，尚未量測插入到第一筆可畫的時間。日誌位於 `~/project/gt8607/usb-driver.log`。
-
-如果又只能點、無法畫線，先查日誌：
+需要 macOS 和 Xcode Command Line Tools。在任意工作目錄 clone 專案，再從儲存庫根目錄執行：
 
 ```sh
-tail -20 ~/project/gt8607/usb-driver.log
+git clone https://github.com/wevol/gt8607.git
+cd gt8607
+clang -O2 -Wall -Wextra -Werror gt8607.c front-app.m \
+  -framework AppKit -framework ApplicationServices -framework IOKit -o gt8607
+./gt8607 --pen
 ```
 
-- `Pen mode` 表示驅動已進入筆壓模式。
-- `Grant Accessibility permission` 表示背景驅動的事件輸出被 macOS 擋住。到「系統設定 → 隱私權與安全性 → 輔助使用」，允許目前的 `~/project/gt8607/gt8607`。如果剛換過執行檔而舊項目仍在清單裡，移除舊項目後重新加入。USB 監控會在 30 秒內重試。
-- `Input Monitoring is denied` 表示還需要在「輸入監控」允許讀取輸入。背景執行時檢查驅動本身，手動執行時也要確認使用的終端機 App 已獲授權。
+在「系統設定 → 隱私權與安全性」中，依提示授予執行指令的終端機 App「輔助使用」及「輸入監控」權限。看到 `Pen mode` 後，在 15 秒內用筆讓繪圖板送出第一筆輸入，再到繪圖 App 試畫。按 `Ctrl+C` 停止。
 
-## 測試新版與裝置獨占
+## 校正快捷鍵
 
-`gt8607-test` 是手動測試版。已有測試執行檔和 `my-shortcuts.txt` 時，執行：
+先停止手動驅動，或暫停正在使用繪圖板的背景驅動。校正時從左到右點上排 13 格，每點一格就抬筆。校正成功後再建立個人設定檔：
 
 ```sh
-cd ~/project/gt8607
-./test-driver.sh
+./gt8607 --calibrate-hotkeys > positions.txt &&
+  cat shortcuts.example.txt positions.txt > my-shortcuts.txt
+./gt8607 --pen --shortcut-script my-shortcuts.txt
 ```
 
-腳本會暫停本專案的 USB 監控，啟動測試版，並在測試結束或按 `Ctrl+C` 後恢復監控。若直接啟動第二份驅動並收到 `IOHIDManagerOpen: 0xe00002c5`，表示繪圖板已被另一個程序獨占。若未設定背景監控，只測畫線和筆壓可執行 `./gt8607 --pen`。
+第一次建立設定適用上述合併指令。已有自訂綁定時，只更新 `my-shortcuts.txt` 裡的 `position` 各行。
 
 ## 上排 13 格快捷鍵
 
-`my-shortcuts.txt` 已有 13 格的校正資料。上排從左到右編號，這塊板的 **Open 是第 6 格**。變更功能時只需要編輯綁定，保留 `position` 各行。例如：
+完成校正後，`my-shortcuts.txt` 會保存 13 格的座標。上排從左到右編號，實測的 GT8607 面板上 **Open 是第 6 格**。變更功能時只需要編輯綁定，保留 `position` 各行。例如：
 
 ```text
 6: open --> option + O
@@ -41,7 +42,7 @@ cd ~/project/gt8607
 
 ### 依前景 App 切換
 
-設定檔已附 Chrome 和 Finder 的註解範例，移除要使用的各行開頭的 `#` 即可啟用。
+在設定檔加入以 App bundle ID 為標題的區段。例如：
 
 ```text
 [com.google.Chrome]
@@ -54,11 +55,11 @@ cd ~/project/gt8607
 
 未在前景 App 區段指定的格會沿用預設，`[default]` 可切回預設區段。可用 `./gt8607 --front-app` 查識別碼，執行後在五秒內切到目標 App。
 
-Photopea 的程式模擬開檔快捷鍵先前未成功。若要測直接點擊 Photopea 的 **File → Open**，執行新版的 `./gt8607-test --test-photopea-menu`，再於五秒內切到 Chrome 的 Photopea。只有在看到開檔視窗後，才把 `photopea-open` 當成已驗證的綁定。
+Photopea 的程式模擬開檔快捷鍵先前未成功。若要測直接點擊 Photopea 的 **File → Open**，執行 `./gt8607 --test-photopea-menu`，再於五秒內切到 Chrome 的 Photopea。只有在看到開檔視窗後，才把 `photopea-open` 當成已驗證的綁定。
 
 ### 13 個圖示功能待測
 
-以下由上排左到右編號。13 格座標已校正。請記錄圖示名稱、預期功能，以及目標 App 裡的實際結果。
+以下是目前實測面板的記錄，由上排左到右編號。回報時請附上圖示名稱、預期功能、App 和實際結果。
 
 | 格號 | 圖示／功能 | 測試狀態 |
 | --- | --- | --- |
@@ -76,67 +77,65 @@ Photopea 的程式模擬開檔快捷鍵先前未成功。若要測直接點擊 P
 | 12 | 待辨識 | 待測 |
 | 13 | 待辨識 | 待測 |
 
-## 診斷與重新校正
+## 登入後自動監看 USB
+
+手動模式及快捷鍵校正完成後，可以選擇安裝使用者層級的 LaunchAgent。監控收到 USB 插拔通知後啟停 `gt8607`，並載入儲存庫根目錄的 `my-shortcuts.txt`。先停止手動驅動，然後執行一次以下指令：
+
+```sh
+(
+  set -eu
+  repo_dir=$(pwd -P)
+  agent_dir="$HOME/Library/LaunchAgents"
+  plist="$agent_dir/local.gt8607.usb.plist"
+  test -x "$repo_dir/gt8607"
+  test -r "$repo_dir/my-shortcuts.txt"
+  test ! -e "$plist" || { echo "LaunchAgent 已存在，請先卸載舊設定。" >&2; exit 1; }
+  cp "$repo_dir/gt8607" "$repo_dir/gt8607-usb-watch"
+  mkdir -p "$agent_dir"
+  temp_plist=$(mktemp)
+  trap 'rm -f "$temp_plist"' EXIT
+  plutil -create xml1 "$temp_plist"
+  plutil -insert Label -string local.gt8607.usb "$temp_plist"
+  plutil -insert ProgramArguments -array "$temp_plist"
+  plutil -insert ProgramArguments.0 -string "$repo_dir/watch-usb.sh" "$temp_plist"
+  plutil -insert RunAtLoad -bool YES "$temp_plist"
+  plutil -insert KeepAlive -bool YES "$temp_plist"
+  plutil -insert ThrottleInterval -integer 10 "$temp_plist"
+  plutil -insert StandardOutPath -string "$repo_dir/usb-driver.log" "$temp_plist"
+  plutil -insert StandardErrorPath -string "$repo_dir/usb-driver.log" "$temp_plist"
+  plutil -lint "$temp_plist"
+  install -m 644 "$temp_plist" "$plist"
+  launchctl bootstrap "gui/$(id -u)" "$plist"
+)
+```
+
+背景驅動需要自己的 macOS 權限。若日誌顯示 `Grant Accessibility permission`，請在「輔助使用」允許 clone 目錄下的 `gt8607`。若顯示 `Input Monitoring is denied`，也請檢查「輸入監控」。監控會在 30 秒內重試。
+
+用 `tail -20 usb-driver.log` 查看日誌。看到 `Pen mode` 表示驅動已進入筆壓模式。移動儲存庫目錄後，請卸載並重建 LaunchAgent，讓它使用新路徑。
+
+卸載：
+
+```sh
+launchctl bootout "gui/$(id -u)/local.gt8607.usb"
+rm "$HOME/Library/LaunchAgents/local.gt8607.usb.plist"
+```
+
+## 診斷與測試
 
 - `./gt8607 --diagnose` 擷取 15 秒的輸入報告。
-- `./gt8607 --capture-key Open` 擷取指定圖示的點按資料。
-- `./gt8607 --calibrate-hotkeys > new-positions.txt` 依提示從左到右點完 13 格。成功後，把新檔中的 `position` 各行換入 `my-shortcuts.txt`，保留原有快捷鍵綁定。
+- `./gt8607 --capture-key Open` 記錄指定圖示的點按資料。
+- `./tests/run.sh` 執行筆壓、快捷鍵、校正、USB 辨識及啟停等自動測試。測試攔截合成事件，不會操作目前的視窗。
 
-上述指令請在背景驅動未占用繪圖板時執行。
-
-## 從原始碼編譯
-
-在 `~/project/gt8607` 內，用以下指令建立測試執行檔：
-
-```sh
-clang -Wall -Wextra -Werror gt8607.c front-app.m \
-  -framework AppKit -framework ApplicationServices -framework IOKit -o gt8607-test
-```
-
-## 新安裝
-
-若尚未設定 USB 登入監控，可先用手動模式測試。編譯後把 `gt8607-test` 命名為
-`gt8607`。第一次設定上排快捷鍵時先校正，再合併座標與範例：
-
-```sh
-./gt8607 --calibrate-hotkeys > positions.txt
-cat shortcuts.example.txt positions.txt > my-shortcuts.txt
-./gt8607 --pen --shortcut-script my-shortcuts.txt
-```
-
-### 執行 macOS App 的選單項目
-
-在 App 專屬區段用 `menu:` 綁定原生選單，路徑以 `>` 分隔。例如英文介面：
-
-```text
-[com.apple.Preview]
-6: open --> menu: File > Open…
-
-[org.krita]
-6: open --> command + O
-7: undo --> command + Z
-```
-
-請照該 App 當前介面逐字填入選單名稱（包括省略號）。可指定二到四層。
-驅動只在所選 App 仍在前景時執行找到的項目。找不到、項目停用或 App 未公開
-輔助使用動作時，會在日誌說明。瀏覽器網頁裡自行繪製的選單需用該網頁支援的
-快捷鍵或專用動作，例如 Photopea 的 `photopea-open`。
-
-## 驗證
-
-執行 `./tests/run.sh`。測試使用固定種子的生成資料，涵蓋全部 0–2047 筆壓值、
-截短封包、落筆／拖曳／抬筆、拔除時釋放筆尖、13 格校正與無效座標、
-依 App 選擇設定、焦點變更時取消快捷鍵、選單路徑與 Photopea 網址辨識，
-以及背景閒置、USB ID 比對、測試版結束後恢復監控和 USB 通知監控的狀態轉換。測試攔截送出的事件，不會操作目前的視窗。
-
-實機紀錄已確認本機的 USB 自動啟停，以及 Kleki 的連續線條與筆壓。各 App 是否接受選單與快捷鍵事件仍需個別驗證。最新精簡後的原始碼已通過測試，背景監控仍使用既有執行檔。
-
-### 編譯 USB 監控
-
-登入監控使用 IOKit 插拔通知，插入後不必等待每秒的 USB 掃描，拔除時會通知
-繪圖驅動結束。監控程式本身使用另一個執行檔，因此可單獨更新。重新編譯監控：
+`IOHIDManagerOpen: 0xe00002c5` 表示有另一個程序獨占繪圖板。若要測新版，編譯為 `gt8607-test`，再用 `./test-driver.sh`。它會暫停本專案的 LaunchAgent，測試結束後恢復原狀：
 
 ```sh
 clang -O2 -Wall -Wextra -Werror gt8607.c front-app.m \
-  -framework AppKit -framework ApplicationServices -framework IOKit -o gt8607-usb-watch
+  -framework AppKit -framework ApplicationServices -framework IOKit -o gt8607-test
+./test-driver.sh
 ```
+
+請在 [Issues](https://github.com/wevol/gt8607/issues) 回報裝置型號、USB ID、macOS 版本、目標 App 和重現步驟。貼日誌前請移除本機路徑或其他個人資訊。
+
+## 授權
+
+本專案採用 [MIT 授權](LICENSE)。
