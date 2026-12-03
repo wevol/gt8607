@@ -1,0 +1,7 @@
+# 圖示由上排左到右編號。以下是範例，請依實際圖示調整。
+1: open --> option + O
+# 如果 Chrome 的選單測試可用，可把上一行改為 1: open --> photopea-open
+# 2: close --> command + W
+# 3: undo --> command + Z
+# 13: unused --> disabled
+# 用 --calibrate-hotkeys 取得 13 行 position 資料，加入設定檔。
